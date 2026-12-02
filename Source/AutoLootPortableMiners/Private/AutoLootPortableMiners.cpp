@@ -384,7 +384,8 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 	AFGPortableMinerDispenser* Dispenser = Cast<AFGPortableMinerDispenser>(Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS));
 	if (!World || !Dispenser)
 	{
-		return; // no Portable Miner in hand
+		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: no Portable Miner in hand"));
+		return;
 	}
 	// The game's own placement call (what a click does), so the miner is set up and paid for
 	// the same way. It's a server RPC: from the host it runs right away.
