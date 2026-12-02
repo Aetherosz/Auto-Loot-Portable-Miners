@@ -26,7 +26,8 @@ public class AutoLootPortableMiners : ModuleRules
 			"Foliage",
 			"NetCore",
 			"GameplayTags",
-			"Json", "JsonUtilities"
+			"Json", "JsonUtilities",
+			"EnhancedInput"
 		});
 
 		// Header stubs

@@ -19,12 +19,16 @@ public:
 	/** Read-only line: whether auto-looting is active. */
 	static const FString StatusKey;
 	static const FString EnabledKey;
-	/** Range in meters. */
+	/** Auto-loot range in meters. */
 	static const FString RangeKey;
+	/** Range of the pick-up and deploy hotkeys in meters. */
+	static const FString HotkeyRangeKey;
 
+	/** Limits for both ranges. */
 	static constexpr int32 MinRange = 1;
-	static constexpr int32 MaxRange = 10;
+	static constexpr int32 MaxRange = 50;
 	static constexpr int32 DefaultRange = 5;
+	static constexpr int32 DefaultHotkeyRange = 30;
 
 	static FConfigId GetId();
 

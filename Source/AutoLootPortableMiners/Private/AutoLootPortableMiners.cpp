@@ -6,19 +6,29 @@
 #include "Configuration/Properties/ConfigPropertyBool.h"
 #include "Configuration/Properties/ConfigPropertyInteger.h"
 #include "Configuration/Properties/ConfigPropertySection.h"
+#include "EnhancedInputComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Equipment/FGEquipment.h"
+#include "Equipment/FGPortableMinerDispenser.h"
 #include "FGCharacterPlayer.h"
 #include "FGInventoryComponent.h"
+#include "FGInventoryComponentEquipment.h"
+#include "FGPlayerController.h"
 #include "FGPortableMiner.h"
+#include "InputAction.h"
 #include "Patching/NativeHookManager.h"
+#include "Resources/FGResourceDeposit.h"
+#include "Resources/FGResourceNode.h"
 #include "TimerManager.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogAutoLootPortableMiners, Log, All);
 
 TWeakObjectPtr<UConfigManager> FAutoLootPortableMiners::ConfigManager;
 TWeakObjectPtr<UWorld> FAutoLootPortableMiners::ScannedWorld;
+const TCHAR* FAutoLootPortableMiners::PickUpActionPath = TEXT("/AutoLootPortableMiners/Input/IA_ALPM_PickUpMiners.IA_ALPM_PickUpMiners");
+const TCHAR* FAutoLootPortableMiners::DeployActionPath = TEXT("/AutoLootPortableMiners/Input/IA_ALPM_DeployMiners.IA_ALPM_DeployMiners");
 
 // ---------------------------------------------------------------------------
 // Hooks
@@ -32,6 +42,10 @@ void FAutoLootPortableMiners::RegisterHooks()
 	FWorldDelegates::OnWorldCleanup.AddStatic(&FAutoLootPortableMiners::OnWorldCleanup);
 
 #if !WITH_EDITOR
+	// Hotkeys. The keys come from the mod's input mapping context (a child of the game's
+	// MC_PlayerActions), which the game binds and lists in Options -> Keybindings on its own.
+	AFGCharacterPlayer::OnPlayerInputInitialized.AddStatic(&FAutoLootPortableMiners::BindHotkeys);
+
 	// Write config changes right away. SML otherwise saves on a timer that doesn't run while the
 	// game is paused, and its flush at shutdown crashes, so "change a value in the pause menu,
 	// then Exit to Desktop" would crash the game.
@@ -188,6 +202,227 @@ bool FAutoLootPortableMiners::Collect(AFGPortableMiner* Miner, AFGCharacterPlaye
 }
 
 // ---------------------------------------------------------------------------
+// Hotkeys
+// ---------------------------------------------------------------------------
+
+void FAutoLootPortableMiners::BindHotkeys(AFGCharacterPlayer* Player, UInputComponent* InputComponent)
+{
+	UEnhancedInputComponent* Input = Cast<UEnhancedInputComponent>(InputComponent);
+	if (!Player || !Input)
+	{
+		return;
+	}
+	// SetupPlayerInputComponent can run more than once for the same component; bind only once.
+	static TSet<TWeakObjectPtr<UEnhancedInputComponent>> BoundComponents;
+	for (auto It = BoundComponents.CreateIterator(); It; ++It)
+	{
+		if (!It->IsValid())
+		{
+			It.RemoveCurrent();
+		}
+	}
+	if (BoundComponents.Contains(Input))
+	{
+		return;
+	}
+
+	const UInputAction* PickUp = LoadObject<UInputAction>(nullptr, PickUpActionPath);
+	const UInputAction* Deploy = LoadObject<UInputAction>(nullptr, DeployActionPath);
+	if (!PickUp || !Deploy)
+	{
+		UE_LOG(LogAutoLootPortableMiners, Error, TEXT("Hotkey input actions not found; the hotkeys won't work"));
+		return;
+	}
+	BoundComponents.Add(Input);
+
+	const TWeakObjectPtr<AFGCharacterPlayer> WeakPlayer = Player;
+	Input->BindActionValueLambda(PickUp, ETriggerEvent::Started, [WeakPlayer](const FInputActionValue&)
+	{
+		if (AFGCharacterPlayer* P = WeakPlayer.Get())
+		{
+			PickUpMiners(P);
+		}
+	});
+	Input->BindActionValueLambda(Deploy, ETriggerEvent::Started, [WeakPlayer](const FInputActionValue&)
+	{
+		if (AFGCharacterPlayer* P = WeakPlayer.Get())
+		{
+			DeployMiners(P);
+		}
+	});
+	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Hotkeys bound for %s"), *Player->GetName());
+}
+
+void FAutoLootPortableMiners::PickUpMiners(AFGCharacterPlayer* Player)
+{
+	UWorld* World = Player->GetWorld();
+	UFGInventoryComponent* Inventory = Player->GetInventory();
+	AFGPlayerController* Controller = Cast<AFGPlayerController>(Player->GetController());
+	if (!World || !Inventory || !Controller)
+	{
+		return;
+	}
+	if (!Player->HasAuthority())
+	{
+		// The game's pick-up runs on the server. Multiplayer clients aren't supported yet.
+		UE_LOG(LogAutoLootPortableMiners, Warning, TEXT("Pick-up hotkey only works in single player or for the host"));
+		return;
+	}
+	const double RangeSquared = FMath::Square(100.0 * GetHotkeyRangeMeters());
+	const FVector From = Player->GetActorLocation();
+
+	TArray<AFGPortableMiner*> Miners;
+	for (TActorIterator<AFGPortableMiner> It(World); It; ++It)
+	{
+		if (IsValid(*It) && !It->IsActorBeingDestroyed() && FVector::DistSquared(It->GetActorLocation(), From) <= RangeSquared)
+		{
+			Miners.Add(*It);
+		}
+	}
+
+	int32 PickedUp = 0, NoRoom = 0, Failed = 0;
+	for (AFGPortableMiner* Miner : Miners)
+	{
+		// Room for the miner and everything in it. Counts the ore twice if the game's returns
+		// already include it, which only makes the check stricter.
+		TArray<FInventoryStack> Stacks = Miner->GetDismantleInventoryReturns();
+		if (UFGInventoryComponent* Output = Miner->GetOutputInventory())
+		{
+			TArray<FInventoryStack> Ore;
+			Output->GetInventoryStacks(Ore);
+			Stacks.Append(Ore);
+		}
+		if (!Inventory->HasEnoughSpaceForStacks(Stacks))
+		{
+			++NoRoom;
+			continue;
+		}
+		Controller->OnDismantlePortableMiner(Miner); // the game's own pick-up
+		if (!IsValid(Miner) || Miner->IsActorBeingDestroyed())
+		{
+			++PickedUp;
+		}
+		else
+		{
+			++Failed;
+		}
+	}
+	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Pick-up hotkey: %d in range, %d picked up, %d no room, %d failed"),
+		Miners.Num(), PickedUp, NoRoom, Failed);
+}
+
+bool FAutoLootPortableMiners::HasMiner(UWorld* World, const AFGResourceNode* Node)
+{
+	for (TActorIterator<AFGPortableMiner> It(World); It; ++It)
+	{
+		if (IsValid(*It) && !It->IsActorBeingDestroyed() && It->mExtractResourceNode.Get() == Node)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FAutoLootPortableMiners::IsFreeForMiner(const AFGResourceNode* Node, const TSet<const AFGResourceNode*>& NodesWithMiner)
+{
+	// Same rules the game shows when you aim a Portable Miner at a node: a plain node (not a
+	// deposit rock), solid ore, not under a miner building, no Portable Miner on it yet.
+	return IsValid(Node)
+		&& !Node->IsA<AFGResourceDeposit>()
+		&& Node->mCanPlacePortableMiner
+		&& !Node->IsOccupied()
+		&& Node->GetResourceForm() == EResourceForm::RF_SOLID
+		&& Node->HasAnyResources()
+		&& !NodesWithMiner.Contains(Node);
+}
+
+void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
+{
+	UWorld* World = Player->GetWorld();
+	AFGPortableMinerDispenser* Dispenser = Cast<AFGPortableMinerDispenser>(Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS));
+	if (!World || !Dispenser)
+	{
+		return; // no Portable Miner in hand
+	}
+	// The game's own placement call (what a click does), so the miner is set up and paid for
+	// the same way. It's a server RPC: from the host it runs right away.
+	UFunction* Spawn = Dispenser->FindFunction(TEXT("Server_SpawnPortableMiner"));
+	FProperty* LocationParam = Spawn ? Spawn->FindPropertyByName(TEXT("location")) : nullptr;
+	FProperty* NodeParam = Spawn ? Spawn->FindPropertyByName(TEXT("resourceNode")) : nullptr;
+	if (!LocationParam || !NodeParam)
+	{
+		UE_LOG(LogAutoLootPortableMiners, Error, TEXT("Deploy hotkey: the game's placement function wasn't found"));
+		return;
+	}
+	const bool bAuthority = Player->HasAuthority();
+	const double RangeSquared = FMath::Square(100.0 * GetHotkeyRangeMeters());
+	const FVector From = Player->GetActorLocation();
+
+	TSet<const AFGResourceNode*> NodesWithMiner;
+	for (TActorIterator<AFGPortableMiner> It(World); It; ++It)
+	{
+		if (IsValid(*It) && It->mExtractResourceNode)
+		{
+			NodesWithMiner.Add(It->mExtractResourceNode.Get());
+		}
+	}
+	TArray<AFGResourceNode*> Nodes;
+	for (TActorIterator<AFGResourceNode> It(World); It; ++It)
+	{
+		if (FVector::DistSquared(It->GetActorLocation(), From) <= RangeSquared && IsFreeForMiner(*It, NodesWithMiner))
+		{
+			Nodes.Add(*It);
+		}
+	}
+	Nodes.Sort([&From](const AFGResourceNode& A, const AFGResourceNode& B)
+	{
+		return FVector::DistSquared(A.GetActorLocation(), From) < FVector::DistSquared(B.GetActorLocation(), From);
+	});
+
+	uint8* Params = static_cast<uint8*>(FMemory_Alloca(Spawn->ParmsSize));
+	int32 Placed = 0;
+	for (AFGResourceNode* Node : Nodes)
+	{
+		if (!IsValid(Dispenser) || Dispenser->IsActorBeingDestroyed() || Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS) != Dispenser)
+		{
+			break; // out of miners
+		}
+		UFGInventoryComponent* Hand = Player->GetEquipmentSlot(EEquipmentSlot::ES_ARMS);
+		const TSubclassOf<UFGItemDescriptor> MinerItem = Player->GetActiveEquipmentItem(EEquipmentSlot::ES_ARMS).GetItemClass();
+		const int32 Before = (Hand && MinerItem) ? Hand->GetNumItems(MinerItem) : 0;
+		if (bAuthority && Before <= 0)
+		{
+			break;
+		}
+
+		FMemory::Memzero(Params, Spawn->ParmsSize);
+		*LocationParam->ContainerPtrToValuePtr<FVector>(Params) = Node->GetPlacementLocation(Node->GetActorLocation());
+		*NodeParam->ContainerPtrToValuePtr<AFGResourceNode*>(Params) = Node;
+		Dispenser->ProcessEvent(Spawn, Params);
+
+		if (!bAuthority)
+		{
+			++Placed; // a client can't see the result yet; the server decides
+			continue;
+		}
+		if (!HasMiner(World, Node))
+		{
+			UE_LOG(LogAutoLootPortableMiners, Warning, TEXT("Deploy hotkey: the game refused %s; stopping"), *Node->GetName());
+			break;
+		}
+		++Placed;
+		// The game pays one miner from the hand slot. If this path didn't, pay it here, so
+		// the hotkey never makes free miners.
+		if (Hand && MinerItem && Hand->GetNumItems(MinerItem) >= Before)
+		{
+			Hand->Remove(MinerItem, 1);
+			UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: took the miner item from the hand slot"));
+		}
+	}
+	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: %d free node(s) in range, %d miner(s) placed"), Nodes.Num(), Placed);
+}
+
+// ---------------------------------------------------------------------------
 // Mod config
 // ---------------------------------------------------------------------------
 
@@ -232,6 +467,12 @@ bool FAutoLootPortableMiners::GetConfigBool(const FString& Key, bool bFallback)
 int32 FAutoLootPortableMiners::GetRangeMeters()
 {
 	return FMath::Clamp(GetConfigInt(UAutoLootPortableMinersConfig::RangeKey, UAutoLootPortableMinersConfig::DefaultRange),
+		UAutoLootPortableMinersConfig::MinRange, UAutoLootPortableMinersConfig::MaxRange);
+}
+
+int32 FAutoLootPortableMiners::GetHotkeyRangeMeters()
+{
+	return FMath::Clamp(GetConfigInt(UAutoLootPortableMinersConfig::HotkeyRangeKey, UAutoLootPortableMinersConfig::DefaultHotkeyRange),
 		UAutoLootPortableMinersConfig::MinRange, UAutoLootPortableMinersConfig::MaxRange);
 }
 

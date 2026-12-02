@@ -12,6 +12,7 @@
 const FString UAutoLootPortableMinersConfig::StatusKey = TEXT("Status");
 const FString UAutoLootPortableMinersConfig::EnabledKey = TEXT("Enabled");
 const FString UAutoLootPortableMinersConfig::RangeKey = TEXT("Range");
+const FString UAutoLootPortableMinersConfig::HotkeyRangeKey = TEXT("HotkeyRange");
 
 FConfigId UAutoLootPortableMinersConfig::GetId()
 {
@@ -54,6 +55,19 @@ UAutoLootPortableMinersConfig::UAutoLootPortableMinersConfig()
 	Range->Value = DefaultRange;
 	Range->bRequiresWorldReload = false;
 	RootSection->SectionProperties.Add(RangeKey, Range);
+
+	UConfigPropertyInteger* HotkeyRange = CreateDefaultSubobject<UConfigPropertyInteger>(TEXT("HotkeyRange"));
+	HotkeyRange->DisplayName = LOCTEXT("HotkeyRangeName", "Hotkey range (meters)");
+	HotkeyRange->Tooltip = FText::Format(
+		LOCTEXT("HotkeyRangeTooltip",
+			"How far the hotkeys reach ({0} - {1} m). Set the keys in Options -> Keybindings -> Auto-Loot Portable Miners.\n"
+			"Pick up: picks up every Portable Miner within this distance.\n"
+			"Deploy: with Portable Miners in your hand, places one on every free ore node within this distance until you run out."),
+		FText::AsNumber(MinRange), FText::AsNumber(MaxRange));
+	HotkeyRange->DefaultValue = DefaultHotkeyRange;
+	HotkeyRange->Value = DefaultHotkeyRange;
+	HotkeyRange->bRequiresWorldReload = false;
+	RootSection->SectionProperties.Add(HotkeyRangeKey, HotkeyRange);
 }
 
 namespace
@@ -98,7 +112,7 @@ namespace
 			MenuInt->Value = Int->Value;
 			if (UCP_Integer* Widget = Cast<UCP_Integer>(MenuInt))
 			{
-				// SML's default is a text box with min = max = 0. Range is the only integer here.
+				// SML's default is a text box with min = max = 0. Both integers here are ranges with the same limits.
 				Widget->WidgetType = ECP_IntegerWidgetType::CPI_Spinbox;
 				Widget->MinValue = UAutoLootPortableMinersConfig::MinRange;
 				Widget->MaxValue = UAutoLootPortableMinersConfig::MaxRange;

@@ -1,17 +1,18 @@
 {
 	"FileVersion": 3,
 	"Version": 1,
-	"VersionName": "1.0.0",
-	"SemVersion": "1.0.0",
+	"VersionName": "1.1.0",
+	"SemVersion": "1.1.0",
 	"GameVersion": ">=520140",
 	"FriendlyName": "Auto-Loot Portable Miners",
-	"Description": "Automatically collects the ore from full Portable Miners near you. Configurable range.",
+	"Description": "Automatically collects the ore from full Portable Miners near you. Hotkeys to pick up or deploy Portable Miners. Configurable range.",
 	"Category": "Modding",
 	"CreatedBy": "Aetherosz",
-	"CanContainContent": false,
+	"CanContainContent": true,
 	"IsBetaVersion": false,
 	"IsExperimentalVersion": false,
 	"Installed": false,
+	"BuiltInInitialFeatureState": "Active",
 	"Modules": [
 		{
 			"Name": "AutoLootPortableMiners",
