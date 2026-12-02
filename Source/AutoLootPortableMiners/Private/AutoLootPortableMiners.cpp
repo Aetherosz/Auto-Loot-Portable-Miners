@@ -299,6 +299,14 @@ void FAutoLootPortableMiners::PickUpMiners(AFGCharacterPlayer* Player)
 		UE_LOG(LogAutoLootPortableMiners, Warning, TEXT("Pick-up hotkey only works in single player or for the host"));
 		return;
 	}
+	UFunction* Dismantle = Controller->FindFunction(TEXT("OnDismantlePortableMiner"));
+	FProperty* MinerParam = Dismantle ? Dismantle->FindPropertyByName(TEXT("PortableMiner")) : nullptr;
+	if (!MinerParam)
+	{
+		UE_LOG(LogAutoLootPortableMiners, Error, TEXT("Pick-up hotkey: the game's pick-up function wasn't found"));
+		return;
+	}
+	uint8* DismantleParams = static_cast<uint8*>(FMemory_Alloca(Dismantle->ParmsSize));
 	const double RangeSquared = FMath::Square(100.0 * GetHotkeyRangeMeters());
 	const FVector From = Player->GetActorLocation();
 
@@ -328,7 +336,10 @@ void FAutoLootPortableMiners::PickUpMiners(AFGCharacterPlayer* Player)
 			++NoRoom;
 			continue;
 		}
-		Controller->OnDismantlePortableMiner(Miner); // the game's own pick-up
+		// The game's own pick-up. It's a protected Blueprint event, so call it by reflection.
+		FMemory::Memzero(DismantleParams, Dismantle->ParmsSize);
+		*MinerParam->ContainerPtrToValuePtr<AFGPortableMiner*>(DismantleParams) = Miner;
+		Controller->ProcessEvent(Dismantle, DismantleParams);
 		if (!IsValid(Miner) || Miner->IsActorBeingDestroyed())
 		{
 			++PickedUp;
