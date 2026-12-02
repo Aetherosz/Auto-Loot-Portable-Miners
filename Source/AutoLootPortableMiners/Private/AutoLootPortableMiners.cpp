@@ -13,6 +13,7 @@
 #include "Equipment/FGEquipment.h"
 #include "Equipment/FGPortableMinerDispenser.h"
 #include "FGCharacterPlayer.h"
+#include "HAL/IConsoleManager.h"
 #include "FGInventoryComponent.h"
 #include "FGInventoryComponentEquipment.h"
 #include "FGPlayerController.h"
@@ -204,6 +205,36 @@ bool FAutoLootPortableMiners::Collect(AFGPortableMiner* Miner, AFGCharacterPlaye
 // ---------------------------------------------------------------------------
 // Hotkeys
 // ---------------------------------------------------------------------------
+
+namespace
+{
+	/** Console versions of the hotkeys, for automated tests: ALPM.PickUp and ALPM.Deploy. */
+	AFGCharacterPlayer* GetLocalPlayer(UWorld* World)
+	{
+		APlayerController* Controller = World ? World->GetFirstPlayerController() : nullptr;
+		return Controller ? Cast<AFGCharacterPlayer>(Controller->GetPawn()) : nullptr;
+	}
+}
+
+FAutoConsoleCommandWithWorld FAutoLootPortableMiners::PickUpCommand(TEXT("ALPM.PickUp"),
+	TEXT("Auto-Loot Portable Miners: same as the pick-up hotkey"),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (AFGCharacterPlayer* Player = GetLocalPlayer(World))
+		{
+			PickUpMiners(Player);
+		}
+	}));
+
+FAutoConsoleCommandWithWorld FAutoLootPortableMiners::DeployCommand(TEXT("ALPM.Deploy"),
+	TEXT("Auto-Loot Portable Miners: same as the deploy hotkey"),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (AFGCharacterPlayer* Player = GetLocalPlayer(World))
+		{
+			DeployMiners(Player);
+		}
+	}));
 
 void FAutoLootPortableMiners::BindHotkeys(AFGCharacterPlayer* Player, UInputComponent* InputComponent)
 {

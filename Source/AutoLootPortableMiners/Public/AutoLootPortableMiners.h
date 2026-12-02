@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HAL/IConsoleManager.h"
 
 class AFGCharacterPlayer;
 class AFGPortableMiner;
@@ -30,6 +31,8 @@ private:
 	/** Input actions of the hotkeys, made in the editor (Content/Input). Keys are set in Options -> Keybindings. */
 	static const TCHAR* PickUpActionPath;
 	static const TCHAR* DeployActionPath;
+	static FAutoConsoleCommandWithWorld PickUpCommand;
+	static FAutoConsoleCommandWithWorld DeployCommand;
 
 	static void RegisterConfig(UGameInstance* GameInstance);
 	/** Binds the hotkeys on the local player's input component. */
