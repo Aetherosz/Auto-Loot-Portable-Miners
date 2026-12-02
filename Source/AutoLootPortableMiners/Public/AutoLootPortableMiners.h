@@ -39,11 +39,18 @@ private:
 	static void BindHotkeys(AFGCharacterPlayer* Player, UInputComponent* InputComponent);
 	/** Hotkey: picks up every Portable Miner in hotkey range with the game's own pick-up. */
 	static void PickUpMiners(AFGCharacterPlayer* Player);
-	/** Hotkey: with Portable Miners in hand, places one on every free node in hotkey range. */
+	/** Hotkey: with Portable Miners in hand, packs them onto the nodes in hotkey range, closest node first. */
 	static void DeployMiners(AFGCharacterPlayer* Player);
-	/** True if a node takes a Portable Miner right now. */
-	static bool IsFreeForMiner(const AFGResourceNode* Node, const TSet<const AFGResourceNode*>& NodesWithMiner);
-	static bool HasMiner(UWorld* World, const AFGResourceNode* Node);
+	/** True if Portable Miners can go on this node (miners already on it don't matter). */
+	static bool CanTakeMiners(const AFGResourceNode* Node);
+	/** Locations of the Portable Miners on a node. */
+	static void GetMinersOnNode(UWorld* World, const AFGResourceNode* Node, TArray<FVector>& OutLocations);
+	/** Places to put miners on a node, center first. */
+	static void GetDeploySpots(const AFGResourceNode* Node, TArray<FVector>& OutSpots);
+
+	/** Distance between packed miners and how far from the node's center they go, in cm. */
+	static constexpr double DeploySpacing = 90.0;
+	static constexpr double DeployRadius = 400.0;
 	static void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
 
 	/** Timer on the server: handles the full miners in range of each player. */

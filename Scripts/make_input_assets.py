@@ -23,7 +23,7 @@ ACTIONS = [
     ("IA_ALPM_PickUpMiners", "AutoLootPortableMiners_PickUp", "Pick up Portable Miners",
      "Picks up every Portable Miner within the hotkey range.", "RightBracket"),
     ("IA_ALPM_DeployMiners", "AutoLootPortableMiners_Deploy", "Deploy Portable Miners",
-     "With Portable Miners in your hand, places one on every free ore node within the hotkey range.", "LeftBracket"),
+     "With Portable Miners in your hand, packs them onto the ore nodes within the hotkey range, closest node first.", "LeftBracket"),
 ]
 
 

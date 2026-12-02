@@ -8,7 +8,7 @@ A miner counts as full when it can't hold any more ore, which is 100 ore. Miners
 Set the keys in Options -> Keybindings -> Auto-Loot Portable Miners.
 
 - **Pick up Portable Miners** (default `]`) picks up every Portable Miner within the hotkey range, ore included, the same way the game does it.
-- **Deploy Portable Miners** (default `[`): with Portable Miners in your hand, places one on every free ore node within the hotkey range, closest first, until you run out.
+- **Deploy Portable Miners** (default `[`): with Portable Miners in your hand, packs them onto the ore nodes within the hotkey range (many miners per node, spread around its center), filling the closest node first, until you run out.
 
 ## Settings
 

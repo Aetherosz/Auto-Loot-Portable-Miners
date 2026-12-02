@@ -353,29 +353,51 @@ void FAutoLootPortableMiners::PickUpMiners(AFGCharacterPlayer* Player)
 		Miners.Num(), PickedUp, NoRoom, Failed);
 }
 
-bool FAutoLootPortableMiners::HasMiner(UWorld* World, const AFGResourceNode* Node)
+void FAutoLootPortableMiners::GetMinersOnNode(UWorld* World, const AFGResourceNode* Node, TArray<FVector>& OutLocations)
 {
+	OutLocations.Reset();
 	for (TActorIterator<AFGPortableMiner> It(World); It; ++It)
 	{
 		if (IsValid(*It) && !It->IsActorBeingDestroyed() && It->mExtractResourceNode.Get() == Node)
 		{
-			return true;
+			OutLocations.Add(It->GetActorLocation());
 		}
 	}
-	return false;
 }
 
-bool FAutoLootPortableMiners::IsFreeForMiner(const AFGResourceNode* Node, const TSet<const AFGResourceNode*>& NodesWithMiner)
+bool FAutoLootPortableMiners::CanTakeMiners(const AFGResourceNode* Node)
 {
-	// Same rules the game shows when you aim a Portable Miner at a node: a plain node (not a
-	// deposit rock), solid ore, not under a miner building, no Portable Miner on it yet.
+	// A plain node (not a deposit rock), solid ore, not under a miner building. The game lets
+	// many Portable Miners share one node, so miners already on it don't count.
 	return IsValid(Node)
 		&& !Node->IsA<AFGResourceDeposit>()
-		&& Node->mCanPlacePortableMiner
 		&& !Node->IsOccupied()
 		&& Node->GetResourceForm() == EResourceForm::RF_SOLID
-		&& Node->HasAnyResources()
-		&& !NodesWithMiner.Contains(Node);
+		&& Node->HasAnyResources();
+}
+
+void FAutoLootPortableMiners::GetDeploySpots(const AFGResourceNode* Node, TArray<FVector>& OutSpots)
+{
+	// Hex grid around the node's center, center first, then ring by ring outwards.
+	OutSpots.Reset();
+	const FVector Center = Node->GetActorLocation();
+	const double Row = DeploySpacing * 0.8660254; // sqrt(3)/2
+	const int32 Steps = FMath::CeilToInt(DeployRadius / DeploySpacing) + 1;
+	for (int32 Y = -Steps; Y <= Steps; ++Y)
+	{
+		for (int32 X = -Steps; X <= Steps; ++X)
+		{
+			const FVector Offset((X + (Y & 1) * 0.5) * DeploySpacing, Y * Row, 0.0);
+			if (Offset.Size2D() <= DeployRadius)
+			{
+				OutSpots.Add(Node->GetPlacementLocation(Center + Offset));
+			}
+		}
+	}
+	OutSpots.Sort([&Center](const FVector& A, const FVector& B)
+	{
+		return FVector::DistSquared2D(A, Center) < FVector::DistSquared2D(B, Center);
+	});
 }
 
 void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
@@ -387,8 +409,14 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: no Portable Miner in hand"));
 		return;
 	}
-	// The game's own placement call (what a click does), so the miner is set up and paid for
-	// the same way. It's a server RPC: from the host it runs right away.
+	if (!Player->HasAuthority())
+	{
+		// Needs to see each result to pack a node. Multiplayer clients aren't supported yet.
+		UE_LOG(LogAutoLootPortableMiners, Warning, TEXT("Deploy hotkey only works in single player or for the host"));
+		return;
+	}
+	// The game's own placement call (what a click does), so each miner is set up and paid for
+	// the same way. It's a server RPC: on the host it runs right away.
 	UFunction* Spawn = Dispenser->FindFunction(TEXT("Server_SpawnPortableMiner"));
 	FProperty* LocationParam = Spawn ? Spawn->FindPropertyByName(TEXT("location")) : nullptr;
 	FProperty* NodeParam = Spawn ? Spawn->FindPropertyByName(TEXT("resourceNode")) : nullptr;
@@ -397,22 +425,13 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 		UE_LOG(LogAutoLootPortableMiners, Error, TEXT("Deploy hotkey: the game's placement function wasn't found"));
 		return;
 	}
-	const bool bAuthority = Player->HasAuthority();
 	const double RangeSquared = FMath::Square(100.0 * GetHotkeyRangeMeters());
 	const FVector From = Player->GetActorLocation();
 
-	TSet<const AFGResourceNode*> NodesWithMiner;
-	for (TActorIterator<AFGPortableMiner> It(World); It; ++It)
-	{
-		if (IsValid(*It) && It->mExtractResourceNode)
-		{
-			NodesWithMiner.Add(It->mExtractResourceNode.Get());
-		}
-	}
 	TArray<AFGResourceNode*> Nodes;
 	for (TActorIterator<AFGResourceNode> It(World); It; ++It)
 	{
-		if (FVector::DistSquared(It->GetActorLocation(), From) <= RangeSquared && IsFreeForMiner(*It, NodesWithMiner))
+		if (FVector::DistSquared(It->GetActorLocation(), From) <= RangeSquared && CanTakeMiners(*It))
 		{
 			Nodes.Add(*It);
 		}
@@ -423,46 +442,74 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 	});
 
 	uint8* Params = static_cast<uint8*>(FMemory_Alloca(Spawn->ParmsSize));
-	int32 Placed = 0;
+	TArray<FVector> Spots;
+	TArray<FVector> Existing;
+	int32 Placed = 0, Refused = 0, NodesUsed = 0;
+	bool bOutOfMiners = false;
+	// Fill the closest node completely, then the next one, until the hand runs out.
 	for (AFGResourceNode* Node : Nodes)
 	{
-		if (!IsValid(Dispenser) || Dispenser->IsActorBeingDestroyed() || Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS) != Dispenser)
+		GetDeploySpots(Node, Spots);
+		GetMinersOnNode(World, Node, Existing);
+		int32 PlacedHere = 0, RefusedInARow = 0;
+		for (const FVector& Spot : Spots)
 		{
-			break; // out of miners
+			if (Existing.ContainsByPredicate([&Spot](const FVector& M) { return FVector::DistSquared2D(M, Spot) < FMath::Square(DeploySpacing * 0.5); }))
+			{
+				continue; // a miner already stands here
+			}
+			if (!IsValid(Dispenser) || Dispenser->IsActorBeingDestroyed() || Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS) != Dispenser)
+			{
+				bOutOfMiners = true;
+				break;
+			}
+			UFGInventoryComponent* Hand = Player->GetEquipmentSlot(EEquipmentSlot::ES_ARMS);
+			const TSubclassOf<UFGItemDescriptor> MinerItem = Player->GetActiveEquipmentItem(EEquipmentSlot::ES_ARMS).GetItemClass();
+			const int32 Before = (Hand && MinerItem) ? Hand->GetNumItems(MinerItem) : 0;
+			if (Before <= 0)
+			{
+				bOutOfMiners = true;
+				break;
+			}
+
+			const int32 CountBefore = Existing.Num();
+			FMemory::Memzero(Params, Spawn->ParmsSize);
+			*LocationParam->ContainerPtrToValuePtr<FVector>(Params) = Spot;
+			*NodeParam->ContainerPtrToValuePtr<AFGResourceNode*>(Params) = Node;
+			Dispenser->ProcessEvent(Spawn, Params);
+
+			GetMinersOnNode(World, Node, Existing);
+			if (Existing.Num() <= CountBefore)
+			{
+				++Refused;
+				if (++RefusedInARow >= 5)
+				{
+					break; // the game won't take more here; next node
+				}
+				continue;
+			}
+			RefusedInARow = 0;
+			++Placed;
+			++PlacedHere;
+			// The game pays one miner from the hand slot. If this path didn't, pay it here, so
+			// the hotkey never makes free miners.
+			if (Hand && MinerItem && Hand->GetNumItems(MinerItem) >= Before)
+			{
+				Hand->Remove(MinerItem, 1);
+				UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: took the miner item from the hand slot"));
+			}
 		}
-		UFGInventoryComponent* Hand = Player->GetEquipmentSlot(EEquipmentSlot::ES_ARMS);
-		const TSubclassOf<UFGItemDescriptor> MinerItem = Player->GetActiveEquipmentItem(EEquipmentSlot::ES_ARMS).GetItemClass();
-		const int32 Before = (Hand && MinerItem) ? Hand->GetNumItems(MinerItem) : 0;
-		if (bAuthority && Before <= 0)
+		if (PlacedHere > 0)
+		{
+			++NodesUsed;
+		}
+		if (bOutOfMiners)
 		{
 			break;
-		}
-
-		FMemory::Memzero(Params, Spawn->ParmsSize);
-		*LocationParam->ContainerPtrToValuePtr<FVector>(Params) = Node->GetPlacementLocation(Node->GetActorLocation());
-		*NodeParam->ContainerPtrToValuePtr<AFGResourceNode*>(Params) = Node;
-		Dispenser->ProcessEvent(Spawn, Params);
-
-		if (!bAuthority)
-		{
-			++Placed; // a client can't see the result yet; the server decides
-			continue;
-		}
-		if (!HasMiner(World, Node))
-		{
-			UE_LOG(LogAutoLootPortableMiners, Warning, TEXT("Deploy hotkey: the game refused %s; stopping"), *Node->GetName());
-			break;
-		}
-		++Placed;
-		// The game pays one miner from the hand slot. If this path didn't, pay it here, so
-		// the hotkey never makes free miners.
-		if (Hand && MinerItem && Hand->GetNumItems(MinerItem) >= Before)
-		{
-			Hand->Remove(MinerItem, 1);
-			UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: took the miner item from the hand slot"));
 		}
 	}
-	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: %d free node(s) in range, %d miner(s) placed"), Nodes.Num(), Placed);
+	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: %d node(s) in range, %d miner(s) placed on %d node(s), %d spot(s) refused%s"),
+		Nodes.Num(), Placed, NodesUsed, Refused, bOutOfMiners ? TEXT(", out of miners") : TEXT(""));
 }
 
 // ---------------------------------------------------------------------------

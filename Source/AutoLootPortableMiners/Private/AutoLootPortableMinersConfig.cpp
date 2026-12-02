@@ -62,7 +62,7 @@ UAutoLootPortableMinersConfig::UAutoLootPortableMinersConfig()
 		LOCTEXT("HotkeyRangeTooltip",
 			"How far the hotkeys reach ({0} - {1} m). Set the keys in Options -> Keybindings -> Auto-Loot Portable Miners.\n"
 			"Pick up: picks up every Portable Miner within this distance.\n"
-			"Deploy: with Portable Miners in your hand, places one on every free ore node within this distance until you run out."),
+			"Deploy: with Portable Miners in your hand, packs them onto the ore nodes within this distance, closest node first, until you run out."),
 		FText::AsNumber(MinRange), FText::AsNumber(MaxRange));
 	HotkeyRange->DefaultValue = DefaultHotkeyRange;
 	HotkeyRange->Value = DefaultHotkeyRange;
