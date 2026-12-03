@@ -21,6 +21,7 @@
 #include "InputAction.h"
 #include "Patching/NativeHookManager.h"
 #include "Resources/FGResourceDeposit.h"
+#include "Resources/FGResourceDescriptor.h"
 #include "Resources/FGResourceNode.h"
 #include "TimerManager.h"
 
@@ -234,6 +235,103 @@ FAutoConsoleCommandWithWorld FAutoLootPortableMiners::DeployCommand(TEXT("ALPM.D
 		{
 			DeployMiners(Player);
 		}
+	}));
+
+FAutoConsoleCommandWithWorldAndArgs FAutoLootPortableMiners::TestDeployCommand(TEXT("ALPM.TestDeploy"),
+	TEXT("Auto-Loot Portable Miners test: teleports next to the nearest non-radioactive node that takes miners, puts N (default 20) Portable Miners in hand, runs Deploy at +2 s and +4 s"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		AFGCharacterPlayer* Player = GetLocalPlayer(World);
+		if (!Player || !Player->HasAuthority())
+		{
+			UE_LOG(LogAutoLootPortableMiners, Error, TEXT("TestDeploy: needs a local player in single player"));
+			return;
+		}
+		const int32 Count = Args.Num() > 0 ? FMath::Max(1, FCString::Atoi(*Args[0])) : 20;
+		const FVector From = Player->GetActorLocation();
+
+		AFGResourceNode* Best = nullptr;
+		double BestDist = TNumericLimits<double>::Max();
+		for (TActorIterator<AFGResourceNode> It(World); It; ++It)
+		{
+			if (!CanTakeMiners(*It) || UFGItemDescriptor::GetRadioactiveDecay(It->GetResourceClass()) > 0.f)
+			{
+				continue;
+			}
+			TArray<FVector> OnNode;
+			GetMinersOnNode(World, *It, OnNode);
+			const double Dist = FVector::DistSquared(It->GetActorLocation(), From);
+			if (OnNode.Num() == 0 && Dist < BestDist)
+			{
+				Best = *It;
+				BestDist = Dist;
+			}
+		}
+		if (!Best)
+		{
+			UE_LOG(LogAutoLootPortableMiners, Error, TEXT("TestDeploy: no suitable node found"));
+			return;
+		}
+		const FVector Target = Best->GetActorLocation() + FVector(600.0, 0.0, 200.0);
+		const bool bTeleported = Player->TeleportTo(Target, Player->GetActorRotation());
+		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("TestDeploy: node %s (%s) at %s, %.0f m away; teleport %s"),
+			*Best->GetName(), Best->GetResourceClass() ? *Best->GetResourceClass()->GetName() : TEXT("?"),
+			*Best->GetActorLocation().ToCompactString(), FMath::Sqrt(BestDist) / 100.0, bTeleported ? TEXT("ok") : TEXT("FAILED"));
+
+		UClass* MinerItem = LoadClass<UFGItemDescriptor>(nullptr,
+			TEXT("/Game/FactoryGame/Resource/Equipment/PortableMiner/BP_ItemDescriptorPortableMiner.BP_ItemDescriptorPortableMiner_C"));
+		UFGInventoryComponentEquipment* Hand = Player->GetEquipmentSlot(EEquipmentSlot::ES_ARMS);
+		if (!MinerItem || !Hand)
+		{
+			UE_LOG(LogAutoLootPortableMiners, Error, TEXT("TestDeploy: miner item (%d) or hand slot (%d) missing"), MinerItem ? 1 : 0, Hand ? 1 : 0);
+			return;
+		}
+		int32 Index = INDEX_NONE;
+		for (int32 i = 0; i < Hand->GetSizeLinear(); ++i)
+		{
+			FInventoryStack Stack;
+			if (!Hand->GetStackFromIndex(i, Stack) || !Stack.HasItems() || Stack.Item.GetItemClass() == MinerItem)
+			{
+				Index = i;
+				break;
+			}
+		}
+		if (Index == INDEX_NONE)
+		{
+			UE_LOG(LogAutoLootPortableMiners, Error, TEXT("TestDeploy: no free hand slot (%d slots)"), Hand->GetSizeLinear());
+			return;
+		}
+		const int32 Added = Hand->AddStackToIndex(Index, FInventoryStack(Count, MinerItem), true);
+		if (UFunction* SetIndex = Hand->FindFunction(TEXT("SetActiveEquipmentIndex")))
+		{
+			Hand->ProcessEvent(SetIndex, &Index);
+		}
+		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("TestDeploy: added %d miner(s) to hand slot %d, hand now holds %d"), Added, Index, Hand->GetNumItems(MinerItem));
+
+		TWeakObjectPtr<AFGCharacterPlayer> WeakPlayer = Player;
+		TWeakObjectPtr<AFGResourceNode> WeakNode = Best;
+		for (const float Delay : {2.f, 4.f})
+		{
+			FTimerHandle Handle;
+			World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(World, [WeakPlayer]()
+			{
+				if (AFGCharacterPlayer* P = WeakPlayer.Get())
+				{
+					UE_LOG(LogAutoLootPortableMiners, Log, TEXT("TestDeploy: running Deploy"));
+					DeployMiners(P);
+				}
+			}), Delay, false);
+		}
+		FTimerHandle Final;
+		World->GetTimerManager().SetTimer(Final, FTimerDelegate::CreateWeakLambda(World, [WeakNode, World]()
+		{
+			TArray<FVector> OnNode;
+			if (WeakNode.IsValid())
+			{
+				GetMinersOnNode(World, WeakNode.Get(), OnNode);
+			}
+			UE_LOG(LogAutoLootPortableMiners, Log, TEXT("TestDeploy: RESULT %d miner(s) on the test node"), OnNode.Num());
+		}), 6.f, false);
 	}));
 
 void FAutoLootPortableMiners::BindHotkeys(AFGCharacterPlayer* Player, UInputComponent* InputComponent)

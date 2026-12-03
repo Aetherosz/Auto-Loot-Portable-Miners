@@ -33,6 +33,7 @@ private:
 	static const TCHAR* DeployActionPath;
 	static FAutoConsoleCommandWithWorld PickUpCommand;
 	static FAutoConsoleCommandWithWorld DeployCommand;
+	static FAutoConsoleCommandWithWorldAndArgs TestDeployCommand;
 
 	static void RegisterConfig(UGameInstance* GameInstance);
 	/** Binds the hotkeys on the local player's input component. */
