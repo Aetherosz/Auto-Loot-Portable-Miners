@@ -378,26 +378,42 @@ bool FAutoLootPortableMiners::CanTakeMiners(const AFGResourceNode* Node)
 
 void FAutoLootPortableMiners::GetDeploySpots(const AFGResourceNode* Node, TArray<FVector>& OutSpots)
 {
-	// Hex grid around the node's center, center first, then ring by ring outwards.
+	// Hex grid around the node's center, center first, then ring by ring outwards. Each spot's
+	// height comes from a trace down onto the ground there. (GetPlacementLocation isn't used:
+	// it appears to snap every point to the node's center, which put all spots on one place.)
 	OutSpots.Reset();
+	UWorld* World = Node->GetWorld();
 	const FVector Center = Node->GetActorLocation();
 	const double Row = DeploySpacing * 0.8660254; // sqrt(3)/2
 	const int32 Steps = FMath::CeilToInt(DeployRadius / DeploySpacing) + 1;
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(ALPMDeploySpot), false);
 	for (int32 Y = -Steps; Y <= Steps; ++Y)
 	{
 		for (int32 X = -Steps; X <= Steps; ++X)
 		{
 			const FVector Offset((X + (Y & 1) * 0.5) * DeploySpacing, Y * Row, 0.0);
-			if (Offset.Size2D() <= DeployRadius)
+			if (Offset.Size2D() > DeployRadius)
 			{
-				OutSpots.Add(Node->GetPlacementLocation(Center + Offset));
+				continue;
 			}
+			FVector Spot = Center + Offset;
+			FHitResult Hit;
+			if (World && World->LineTraceSingleByChannel(Hit, Spot + FVector(0, 0, 300.0), Spot - FVector(0, 0, 300.0), ECC_Visibility, Query))
+			{
+				Spot = Hit.ImpactPoint;
+			}
+			OutSpots.Add(Spot);
 		}
 	}
 	OutSpots.Sort([&Center](const FVector& A, const FVector& B)
 	{
 		return FVector::DistSquared2D(A, Center) < FVector::DistSquared2D(B, Center);
 	});
+	if (OutSpots.Num() > 1)
+	{
+		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: spot 2 at %s; the game's GetPlacementLocation would give %s"),
+			*OutSpots[1].ToCompactString(), *Node->GetPlacementLocation(OutSpots[1]).ToCompactString());
+	}
 }
 
 void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
