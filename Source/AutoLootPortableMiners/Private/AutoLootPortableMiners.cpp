@@ -451,6 +451,9 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 	{
 		GetDeploySpots(Node, Spots);
 		GetMinersOnNode(World, Node, Existing);
+		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: node %s at %s, %.1f m from player, %d miner(s) on it, %d spot(s), canPlacePortable=%d"),
+			*Node->GetName(), *Node->GetActorLocation().ToCompactString(), FVector::Dist(Node->GetActorLocation(), From) / 100.0,
+			Existing.Num(), Spots.Num(), Node->mCanPlacePortableMiner ? 1 : 0);
 		int32 PlacedHere = 0, RefusedInARow = 0;
 		for (const FVector& Spot : Spots)
 		{
@@ -460,6 +463,7 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			}
 			if (!IsValid(Dispenser) || Dispenser->IsActorBeingDestroyed() || Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS) != Dispenser)
 			{
+				UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: stop, dispenser gone or changed (valid=%d)"), IsValid(Dispenser) ? 1 : 0);
 				bOutOfMiners = true;
 				break;
 			}
@@ -468,6 +472,8 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			const int32 Before = (Hand && MinerItem) ? Hand->GetNumItems(MinerItem) : 0;
 			if (Before <= 0)
 			{
+				UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: stop, hand count 0 (hand=%d item=%s)"),
+					Hand ? 1 : 0, MinerItem ? *MinerItem->GetName() : TEXT("none"));
 				bOutOfMiners = true;
 				break;
 			}
@@ -479,6 +485,10 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			Dispenser->ProcessEvent(Spawn, Params);
 
 			GetMinersOnNode(World, Node, Existing);
+			const int32 After = (Hand && MinerItem) ? Hand->GetNumItems(MinerItem) : -1;
+			UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: spot %s (%.1f m from center, %.1f m from player) -> miners on node %d -> %d, hand %d -> %d"),
+				*Spot.ToCompactString(), FVector::Dist2D(Spot, Node->GetActorLocation()) / 100.0, FVector::Dist(Spot, From) / 100.0,
+				CountBefore, Existing.Num(), Before, After);
 			if (Existing.Num() <= CountBefore)
 			{
 				++Refused;
@@ -507,6 +517,22 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 		{
 			break;
 		}
+	}
+	// Recount a second later, in case the game spawns miners after a delay.
+	if (Nodes.Num() > 0)
+	{
+		TWeakObjectPtr<AFGResourceNode> FirstNode = Nodes[0];
+		TWeakObjectPtr<UWorld> WeakWorld = World;
+		FTimerHandle Handle;
+		World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(World, [FirstNode, WeakWorld]()
+		{
+			TArray<FVector> Later;
+			if (FirstNode.IsValid() && WeakWorld.IsValid())
+			{
+				GetMinersOnNode(WeakWorld.Get(), FirstNode.Get(), Later);
+				UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: 1 s later, %d miner(s) on %s"), Later.Num(), *FirstNode->GetName());
+			}
+		}), 1.0f, false);
 	}
 	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: %d node(s) in range, %d miner(s) placed on %d node(s), %d spot(s) refused%s"),
 		Nodes.Num(), Placed, NodesUsed, Refused, bOutOfMiners ? TEXT(", out of miners") : TEXT(""));
