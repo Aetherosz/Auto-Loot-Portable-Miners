@@ -477,8 +477,8 @@ bool FAutoLootPortableMiners::CanTakeMiners(const AFGResourceNode* Node)
 void FAutoLootPortableMiners::GetDeploySpots(const AFGResourceNode* Node, TArray<FVector>& OutSpots)
 {
 	// Hex grid around the node's center, center first, then ring by ring outwards. Each spot's
-	// height comes from a trace down onto the ground there. (GetPlacementLocation isn't used:
-	// it appears to snap every point to the node's center, which put all spots on one place.)
+	// height comes from a trace down onto the ground there. (Not GetPlacementLocation: it
+	// returns the node's center for every point, confirmed in a test on 2026-12-03.)
 	OutSpots.Reset();
 	UWorld* World = Node->GetWorld();
 	const FVector Center = Node->GetActorLocation();
@@ -509,7 +509,7 @@ void FAutoLootPortableMiners::GetDeploySpots(const AFGResourceNode* Node, TArray
 	});
 	if (OutSpots.Num() > 1)
 	{
-		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: spot 2 at %s; the game's GetPlacementLocation would give %s"),
+		UE_LOG(LogAutoLootPortableMiners, Verbose, TEXT("Deploy: spot 2 at %s; the game's GetPlacementLocation would give %s"),
 			*OutSpots[1].ToCompactString(), *Node->GetPlacementLocation(OutSpots[1]).ToCompactString());
 	}
 }
@@ -565,7 +565,7 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 	{
 		GetDeploySpots(Node, Spots);
 		GetMinersOnNode(World, Node, Existing);
-		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: node %s at %s, %.1f m from player, %d miner(s) on it, %d spot(s), canPlacePortable=%d"),
+		UE_LOG(LogAutoLootPortableMiners, Verbose, TEXT("Deploy: node %s at %s, %.1f m from player, %d miner(s) on it, %d spot(s), canPlacePortable=%d"),
 			*Node->GetName(), *Node->GetActorLocation().ToCompactString(), FVector::Dist(Node->GetActorLocation(), From) / 100.0,
 			Existing.Num(), Spots.Num(), Node->mCanPlacePortableMiner ? 1 : 0);
 		int32 PlacedHere = 0, RefusedInARow = 0;
@@ -577,7 +577,7 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			}
 			if (!IsValid(Dispenser) || Dispenser->IsActorBeingDestroyed() || Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS) != Dispenser)
 			{
-				UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: stop, dispenser gone or changed (valid=%d)"), IsValid(Dispenser) ? 1 : 0);
+				UE_LOG(LogAutoLootPortableMiners, Verbose, TEXT("Deploy: stop, dispenser gone or changed (valid=%d)"), IsValid(Dispenser) ? 1 : 0);
 				bOutOfMiners = true;
 				break;
 			}
@@ -586,7 +586,7 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			const int32 Before = (Hand && MinerItem) ? Hand->GetNumItems(MinerItem) : 0;
 			if (Before <= 0)
 			{
-				UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: stop, hand count 0 (hand=%d item=%s)"),
+				UE_LOG(LogAutoLootPortableMiners, Verbose, TEXT("Deploy: stop, hand count 0 (hand=%d item=%s)"),
 					Hand ? 1 : 0, MinerItem ? *MinerItem->GetName() : TEXT("none"));
 				bOutOfMiners = true;
 				break;
@@ -600,7 +600,7 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 
 			GetMinersOnNode(World, Node, Existing);
 			const int32 After = (Hand && MinerItem) ? Hand->GetNumItems(MinerItem) : -1;
-			UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: spot %s (%.1f m from center, %.1f m from player) -> miners on node %d -> %d, hand %d -> %d"),
+			UE_LOG(LogAutoLootPortableMiners, Verbose, TEXT("Deploy: spot %s (%.1f m from center, %.1f m from player) -> miners on node %d -> %d, hand %d -> %d"),
 				*Spot.ToCompactString(), FVector::Dist2D(Spot, Node->GetActorLocation()) / 100.0, FVector::Dist(Spot, From) / 100.0,
 				CountBefore, Existing.Num(), Before, After);
 			if (Existing.Num() <= CountBefore)
@@ -644,7 +644,7 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			if (FirstNode.IsValid() && WeakWorld.IsValid())
 			{
 				GetMinersOnNode(WeakWorld.Get(), FirstNode.Get(), Later);
-				UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy: 1 s later, %d miner(s) on %s"), Later.Num(), *FirstNode->GetName());
+				UE_LOG(LogAutoLootPortableMiners, Verbose, TEXT("Deploy: 1 s later, %d miner(s) on %s"), Later.Num(), *FirstNode->GetName());
 			}
 		}), 1.0f, false);
 	}
