@@ -603,6 +603,30 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 	}
 	if (!Dispenser)
 	{
+		// Say exactly what the game reports in the hand, so a "nothing in hand" with a stack
+		// visibly in hand can be explained.
+		{
+			UFGInventoryComponentEquipment* Hand = Player->GetEquipmentSlot(EEquipmentSlot::ES_ARMS);
+			AFGEquipment* Equipped = Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS);
+			const TSubclassOf<UFGItemDescriptor> ActiveItem = Player->GetActiveEquipmentItem(EEquipmentSlot::ES_ARMS).GetItemClass();
+			FString Slots;
+			for (int32 i = 0; Hand && i < Hand->GetSizeLinear(); ++i)
+			{
+				FInventoryStack Stack;
+				if (Hand->GetStackFromIndex(i, Stack) && Stack.HasItems())
+				{
+					Slots += FString::Printf(TEXT(" [%d] %d x %s;"), i, Stack.NumItems, *Stack.Item.GetItemClass()->GetName());
+				}
+			}
+			FString Active;
+			for (AFGEquipment* E : Player->GetActiveEquipments())
+			{
+				Active += E ? E->GetClass()->GetName() + TEXT(" ") : TEXT("null ");
+			}
+			UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: arms equipment=%s, active item=%s, active index=%d, hand slots:%s active equipments: %s"),
+				Equipped ? *Equipped->GetClass()->GetName() : TEXT("none"), ActiveItem ? *ActiveItem->GetName() : TEXT("none"),
+				Hand ? Hand->GetActiveIndex() : -1, Slots.IsEmpty() ? TEXT(" none") : *Slots, *Active);
+		}
 		// Nothing in hand: take Portable Miners from the inventory, then deploy them.
 		if (RefillHand(Player) > 0)
 		{
