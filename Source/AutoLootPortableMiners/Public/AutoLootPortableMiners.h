@@ -31,6 +31,7 @@ private:
 	/** Input actions of the hotkeys, made in the editor (Content/Input). Keys are set in Options -> Keybindings. */
 	static const TCHAR* PickUpActionPath;
 	static const TCHAR* DeployActionPath;
+	static const TCHAR* PortableMinerItemPath;
 	static FAutoConsoleCommandWithWorld PickUpCommand;
 	static FAutoConsoleCommandWithWorld DeployCommand;
 	static FAutoConsoleCommandWithWorldAndArgs TestDeployCommand;
@@ -42,6 +43,10 @@ private:
 	static void PickUpMiners(AFGCharacterPlayer* Player);
 	/** Hotkey: with Portable Miners in hand, packs them onto the nodes in hotkey range, closest node first. */
 	static void DeployMiners(AFGCharacterPlayer* Player);
+	/** Moves Portable Miners from the inventory into a hand slot and equips it. Returns how many moved. */
+	static int32 RefillHand(AFGCharacterPlayer* Player);
+	/** Runs DeployMiners again shortly, once the refilled stack is equipped. */
+	static void DeployAgainSoon(AFGCharacterPlayer* Player);
 	/** True if Portable Miners can go on this node (miners already on it don't matter). */
 	static bool CanTakeMiners(const AFGResourceNode* Node);
 	/** Locations of the Portable Miners on a node. */

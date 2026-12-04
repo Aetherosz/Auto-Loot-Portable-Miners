@@ -30,6 +30,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogAutoLootPortableMiners, Log, All);
 TWeakObjectPtr<UConfigManager> FAutoLootPortableMiners::ConfigManager;
 TWeakObjectPtr<UWorld> FAutoLootPortableMiners::ScannedWorld;
 const TCHAR* FAutoLootPortableMiners::PickUpActionPath = TEXT("/AutoLootPortableMiners/Input/IA_ALPM_PickUpMiners.IA_ALPM_PickUpMiners");
+const TCHAR* FAutoLootPortableMiners::PortableMinerItemPath = TEXT("/Game/FactoryGame/Resource/Equipment/PortableMiner/BP_ItemDescriptorPortableMiner.BP_ItemDescriptorPortableMiner_C");
 const TCHAR* FAutoLootPortableMiners::DeployActionPath = TEXT("/AutoLootPortableMiners/Input/IA_ALPM_DeployMiners.IA_ALPM_DeployMiners");
 
 // ---------------------------------------------------------------------------
@@ -238,7 +239,7 @@ FAutoConsoleCommandWithWorld FAutoLootPortableMiners::DeployCommand(TEXT("ALPM.D
 	}));
 
 FAutoConsoleCommandWithWorldAndArgs FAutoLootPortableMiners::TestDeployCommand(TEXT("ALPM.TestDeploy"),
-	TEXT("Auto-Loot Portable Miners test: teleports next to the nearest non-radioactive node that takes miners, puts N (default 20) Portable Miners in hand, runs Deploy at +2 s and +4 s"),
+	TEXT("Auto-Loot Portable Miners test: ALPM.TestDeploy [N in hand, default 20] [M in inventory]. Teleports next to the nearest empty non-radioactive node, runs Deploy at +2 s and +4 s, logs the count at +6 s"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		AFGCharacterPlayer* Player = GetLocalPlayer(World);
@@ -278,8 +279,7 @@ FAutoConsoleCommandWithWorldAndArgs FAutoLootPortableMiners::TestDeployCommand(T
 			*Best->GetName(), Best->GetResourceClass() ? *Best->GetResourceClass()->GetName() : TEXT("?"),
 			*Best->GetActorLocation().ToCompactString(), FMath::Sqrt(BestDist) / 100.0, bTeleported ? TEXT("ok") : TEXT("FAILED"));
 
-		UClass* MinerItem = LoadClass<UFGItemDescriptor>(nullptr,
-			TEXT("/Game/FactoryGame/Resource/Equipment/PortableMiner/BP_ItemDescriptorPortableMiner.BP_ItemDescriptorPortableMiner_C"));
+		UClass* MinerItem = LoadClass<UFGItemDescriptor>(nullptr, PortableMinerItemPath);
 		UFGInventoryComponentEquipment* Hand = Player->GetEquipmentSlot(EEquipmentSlot::ES_ARMS);
 		if (!MinerItem || !Hand)
 		{
@@ -307,6 +307,12 @@ FAutoConsoleCommandWithWorldAndArgs FAutoLootPortableMiners::TestDeployCommand(T
 			Hand->ProcessEvent(SetIndex, &Index);
 		}
 		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("TestDeploy: added %d miner(s) to hand slot %d, hand now holds %d"), Added, Index, Hand->GetNumItems(MinerItem));
+		if (Args.Num() > 1 && Player->GetInventory())
+		{
+			const int32 Extra = Player->GetInventory()->AddStack(FInventoryStack(FMath::Max(0, FCString::Atoi(*Args[1])), MinerItem), true);
+			UE_LOG(LogAutoLootPortableMiners, Log, TEXT("TestDeploy: added %d miner(s) to the inventory, inventory now holds %d"),
+				Extra, Player->GetInventory()->GetNumItems(MinerItem));
+		}
 
 		TWeakObjectPtr<AFGCharacterPlayer> WeakPlayer = Player;
 		TWeakObjectPtr<AFGResourceNode> WeakNode = Best;
@@ -514,13 +520,98 @@ void FAutoLootPortableMiners::GetDeploySpots(const AFGResourceNode* Node, TArray
 	}
 }
 
+int32 FAutoLootPortableMiners::RefillHand(AFGCharacterPlayer* Player)
+{
+	UClass* MinerItem = LoadClass<UFGItemDescriptor>(nullptr, PortableMinerItemPath);
+	UFGInventoryComponent* Inventory = Player->GetInventory();
+	UFGInventoryComponentEquipment* Hand = Player->GetEquipmentSlot(EEquipmentSlot::ES_ARMS);
+	if (!MinerItem || !Inventory || !Hand || !Player->HasAuthority())
+	{
+		return 0;
+	}
+	const int32 Have = Inventory->GetNumItems(MinerItem);
+	if (Have <= 0)
+	{
+		return 0;
+	}
+	// A hand slot that already holds miners, else an empty one.
+	int32 Index = INDEX_NONE;
+	for (int32 i = 0; i < Hand->GetSizeLinear() && Index == INDEX_NONE; ++i)
+	{
+		FInventoryStack Stack;
+		if (Hand->GetStackFromIndex(i, Stack) && Stack.HasItems() && Stack.Item.GetItemClass() == MinerItem)
+		{
+			Index = i;
+		}
+	}
+	for (int32 i = 0; i < Hand->GetSizeLinear() && Index == INDEX_NONE; ++i)
+	{
+		FInventoryStack Stack;
+		if (!Hand->GetStackFromIndex(i, Stack) || !Stack.HasItems())
+		{
+			Index = i;
+		}
+	}
+	if (Index == INDEX_NONE)
+	{
+		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: no free hand slot for Portable Miners"));
+		return 0;
+	}
+	FInventoryStack Current;
+	const int32 InHand = (Hand->GetStackFromIndex(Index, Current) && Current.HasItems()) ? Current.NumItems : 0;
+	const int32 Move = FMath::Min(Have, Hand->GetSlotSize(Index, MinerItem) - InHand);
+	if (Move <= 0)
+	{
+		return 0;
+	}
+	// Moved, never created: take from the inventory first, give back whatever the hand refuses.
+	Inventory->Remove(MinerItem, Move);
+	const int32 Added = Hand->AddStackToIndex(Index, FInventoryStack(Move, MinerItem), true);
+	if (Added < Move)
+	{
+		Inventory->AddStack(FInventoryStack(Move - Added, MinerItem), true);
+	}
+	if (UFunction* SetIndex = Hand->FindFunction(TEXT("SetActiveEquipmentIndex")))
+	{
+		Hand->ProcessEvent(SetIndex, &Index);
+	}
+	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: moved %d Portable Miner(s) from the inventory to hand slot %d"), Added, Index);
+	return Added;
+}
+
+void FAutoLootPortableMiners::DeployAgainSoon(AFGCharacterPlayer* Player)
+{
+	// Equipping the refilled stack takes a moment before the dispenser exists.
+	TWeakObjectPtr<AFGCharacterPlayer> WeakPlayer = Player;
+	FTimerHandle Handle;
+	Player->GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Player, [WeakPlayer]()
+	{
+		if (AFGCharacterPlayer* P = WeakPlayer.Get())
+		{
+			DeployMiners(P);
+		}
+	}), 0.5f, false);
+}
+
 void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 {
 	UWorld* World = Player->GetWorld();
 	AFGPortableMinerDispenser* Dispenser = Cast<AFGPortableMinerDispenser>(Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS));
-	if (!World || !Dispenser)
+	if (!World)
 	{
-		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: no Portable Miner in hand"));
+		return;
+	}
+	if (!Dispenser)
+	{
+		// Nothing in hand: take Portable Miners from the inventory, then deploy them.
+		if (RefillHand(Player) > 0)
+		{
+			DeployAgainSoon(Player);
+		}
+		else
+		{
+			UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: no Portable Miners in hand or inventory"));
+		}
 		return;
 	}
 	if (!Player->HasAuthority())
@@ -672,6 +763,12 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 	}
 	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: %d node(s) in range, %d miner(s) placed on %d node(s), %d spot(s) refused%s"),
 		Nodes.Num(), Placed, NodesUsed, Refused, bOutOfMiners ? TEXT(", out of miners") : TEXT(""));
+	// Hand ran out while there was still room: refill from the inventory and carry on. Stops by
+	// itself once a round places nothing or the inventory has no miners left.
+	if (bOutOfMiners && Placed > 0 && RefillHand(Player) > 0)
+	{
+		DeployAgainSoon(Player);
+	}
 }
 
 // ---------------------------------------------------------------------------
