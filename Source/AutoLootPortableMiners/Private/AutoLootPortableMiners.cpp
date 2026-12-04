@@ -483,14 +483,14 @@ void FAutoLootPortableMiners::GetDeploySpots(const AFGResourceNode* Node, TArray
 	UWorld* World = Node->GetWorld();
 	const FVector Center = Node->GetActorLocation();
 	const double Row = DeploySpacing * 0.8660254; // sqrt(3)/2
-	const int32 Steps = FMath::CeilToInt(DeployRadius / DeploySpacing) + 1;
+	const int32 Steps = FMath::CeilToInt(DeployMaxRadius / DeploySpacing) + 1;
 	FCollisionQueryParams Query(SCENE_QUERY_STAT(ALPMDeploySpot), false);
 	for (int32 Y = -Steps; Y <= Steps; ++Y)
 	{
 		for (int32 X = -Steps; X <= Steps; ++X)
 		{
 			const FVector Offset((X + (Y & 1) * 0.5) * DeploySpacing, Y * Row, 0.0);
-			if (Offset.Size2D() > DeployRadius)
+			if (Offset.Size2D() > DeployMaxRadius)
 			{
 				continue;
 			}
@@ -568,9 +568,34 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 		UE_LOG(LogAutoLootPortableMiners, Verbose, TEXT("Deploy: node %s at %s, %.1f m from player, %d miner(s) on it, %d spot(s), canPlacePortable=%d"),
 			*Node->GetName(), *Node->GetActorLocation().ToCompactString(), FVector::Dist(Node->GetActorLocation(), From) / 100.0,
 			Existing.Num(), Spots.Num(), Node->mCanPlacePortableMiner ? 1 : 0);
-		int32 PlacedHere = 0, RefusedInARow = 0;
+		int32 PlacedHere = 0;
+		// Spots go ring by ring outwards. The game refuses spots off the node, so the node's
+		// edge is found by the game itself: stop after two rings in a row where every spot
+		// tried was refused (only past DeployMinRadius, where the node may already end).
+		int32 Ring = -1, RingTried = 0, RingPlaced = 0, EmptyRings = 0;
 		for (const FVector& Spot : Spots)
 		{
+			const double FromCenter = FVector::Dist2D(Spot, Node->GetActorLocation());
+			const int32 SpotRing = FMath::FloorToInt(FromCenter / DeploySpacing);
+			if (SpotRing != Ring)
+			{
+				if (RingTried > 0 && RingPlaced == 0 && Ring * DeploySpacing >= DeployMinRadius)
+				{
+					++EmptyRings;
+				}
+				else if (RingTried > 0)
+				{
+					EmptyRings = 0;
+				}
+				if (EmptyRings >= 2)
+				{
+					UE_LOG(LogAutoLootPortableMiners, Verbose, TEXT("Deploy: edge of %s reached at %.1f m"), *Node->GetName(), FromCenter / 100.0);
+					break;
+				}
+				Ring = SpotRing;
+				RingTried = 0;
+				RingPlaced = 0;
+			}
 			if (Existing.ContainsByPredicate([&Spot](const FVector& M) { return FVector::DistSquared2D(M, Spot) < FMath::Square(DeploySpacing * 0.5); }))
 			{
 				continue; // a miner already stands here
@@ -593,6 +618,7 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			}
 
 			const int32 CountBefore = Existing.Num();
+			++RingTried;
 			FMemory::Memzero(Params, Spawn->ParmsSize);
 			*LocationParam->ContainerPtrToValuePtr<FVector>(Params) = Spot;
 			*NodeParam->ContainerPtrToValuePtr<AFGResourceNode*>(Params) = Node;
@@ -606,13 +632,9 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			if (Existing.Num() <= CountBefore)
 			{
 				++Refused;
-				if (++RefusedInARow >= 5)
-				{
-					break; // the game won't take more here; next node
-				}
 				continue;
 			}
-			RefusedInARow = 0;
+			++RingPlaced;
 			++Placed;
 			++PlacedHere;
 			// The game pays one miner from the hand slot. If this path didn't, pay it here, so

@@ -49,9 +49,12 @@ private:
 	/** Places to put miners on a node, center first. */
 	static void GetDeploySpots(const AFGResourceNode* Node, TArray<FVector>& OutSpots);
 
-	/** Distance between packed miners and how far from the node's center they go, in cm. */
+	/** Distance between packed miners, in cm. */
 	static constexpr double DeploySpacing = 90.0;
-	static constexpr double DeployRadius = 400.0;
+	/** Spots are offered out to this distance from the node's center; the game refuses the ones off the node. */
+	static constexpr double DeployMaxRadius = 1500.0;
+	/** Inside this distance, fully refused rings don't end the search (the center can be crowded). */
+	static constexpr double DeployMinRadius = 400.0;
 	static void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
 
 	/** Timer on the server: handles the full miners in range of each player. */
