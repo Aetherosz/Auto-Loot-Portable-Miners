@@ -7,6 +7,8 @@
 #include "Configuration/Properties/ConfigPropertyInteger.h"
 #include "Configuration/Properties/ConfigPropertySection.h"
 #include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "InputMappingContext.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -238,6 +240,58 @@ FAutoConsoleCommandWithWorld FAutoLootPortableMiners::DeployCommand(TEXT("ALPM.D
 		}
 	}));
 
+FAutoConsoleCommandWithWorld FAutoLootPortableMiners::KeysCommand(TEXT("ALPM.Keys"),
+	TEXT("Auto-Loot Portable Miners: logs whether the hotkey mapping context is active and which keys are mapped"),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (AFGCharacterPlayer* Player = GetLocalPlayer(World))
+		{
+			LogHotkeyState(Player, TEXT("ALPM.Keys"));
+		}
+	}));
+
+void FAutoLootPortableMiners::LogHotkeyState(AFGCharacterPlayer* Player, const TCHAR* When)
+{
+	APlayerController* PC = Player ? Cast<APlayerController>(Player->GetController()) : nullptr;
+	ULocalPlayer* LP = PC ? PC->GetLocalPlayer() : nullptr;
+	UEnhancedInputLocalPlayerSubsystem* Sub = LP ? LP->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>() : nullptr;
+	if (!Sub)
+	{
+		UE_LOG(LogAutoLootPortableMiners, Warning, TEXT("Hotkey state (%s): no Enhanced Input subsystem for the local player"), When);
+		return;
+	}
+	const UInputMappingContext* Own = LoadObject<UInputMappingContext>(nullptr, TEXT("/AutoLootPortableMiners/Input/MC_ALPM.MC_ALPM"));
+	const UInputMappingContext* Parent = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/FactoryGame/Inputs/Player/MC_PlayerActions.MC_PlayerActions"));
+	int32 Prio = -1;
+	const bool bOwn = Own && Sub->HasMappingContext(Own, Prio);
+	int32 PPrio = -1;
+	const bool bParent = Parent && Sub->HasMappingContext(Parent, PPrio);
+	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Hotkey state (%s): MC_ALPM loaded=%d active=%d prio=%d; MC_PlayerActions loaded=%d active=%d prio=%d"),
+		When, Own != nullptr, bOwn, Prio, Parent != nullptr, bParent, PPrio);
+	if (Own)
+	{
+		for (const FEnhancedActionKeyMapping& M : Own->GetMappings())
+		{
+			UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Hotkey state (%s): MC_ALPM default %s -> %s"), When,
+				M.Action ? *M.Action->GetName() : TEXT("null"), *M.Key.ToString());
+		}
+	}
+	for (const TCHAR* Path : {PickUpActionPath, DeployActionPath})
+	{
+		const UInputAction* Action = LoadObject<UInputAction>(nullptr, Path);
+		if (!Action)
+		{
+			continue;
+		}
+		TArray<FString> Names;
+		for (const FKey& K : Sub->QueryKeysMappedToAction(Action))
+		{
+			Names.Add(FString::Printf(TEXT("%s (valid=%d)"), *K.ToString(), K.IsValid()));
+		}
+		UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Hotkey state (%s): %s keys=[%s]"), When, *Action->GetName(), *FString::Join(Names, TEXT(", ")));
+	}
+}
+
 FAutoConsoleCommandWithWorldAndArgs FAutoLootPortableMiners::TestDeployCommand(TEXT("ALPM.TestDeploy"),
 	TEXT("Auto-Loot Portable Miners test: ALPM.TestDeploy [N in hand, default 20] [M in inventory]. Teleports next to the nearest empty non-radioactive node, runs Deploy at +2 s and +4 s, logs the count at +6 s"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
@@ -386,6 +440,19 @@ void FAutoLootPortableMiners::BindHotkeys(AFGCharacterPlayer* Player, UInputComp
 		}
 	});
 	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Hotkeys bound for %s"), *Player->GetName());
+
+	// Diagnostic: once the game has applied its mapping contexts, log what reaches the hotkey actions.
+	if (UWorld* World = Player->GetWorld())
+	{
+		FTimerHandle Handle;
+		World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Player, [WeakPlayer]()
+		{
+			if (AFGCharacterPlayer* P = WeakPlayer.Get())
+			{
+				LogHotkeyState(P, TEXT("5 s after load"));
+			}
+		}), 5.f, false);
+	}
 }
 
 void FAutoLootPortableMiners::PickUpMiners(AFGCharacterPlayer* Player)

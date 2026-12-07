@@ -35,6 +35,9 @@ private:
 	static FAutoConsoleCommandWithWorld PickUpCommand;
 	static FAutoConsoleCommandWithWorld DeployCommand;
 	static FAutoConsoleCommandWithWorldAndArgs TestDeployCommand;
+	static FAutoConsoleCommandWithWorld KeysCommand;
+	/** Logs whether the mod's mapping context is active and which keys reach each hotkey action. */
+	static void LogHotkeyState(AFGCharacterPlayer* Player, const TCHAR* When);
 
 	static void RegisterConfig(UGameInstance* GameInstance);
 	/** Binds the hotkeys on the local player's input component. */
