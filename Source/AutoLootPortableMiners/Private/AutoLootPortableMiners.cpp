@@ -12,6 +12,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Components/CapsuleComponent.h"
 #include "Equipment/FGEquipment.h"
 #include "Equipment/FGPortableMinerDispenser.h"
 #include "FGCharacterPlayer.h"
@@ -723,6 +724,16 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 	}
 	const double RangeSquared = FMath::Square(100.0 * GetHotkeyRangeMeters());
 	const FVector From = Player->GetActorLocation();
+	// Never place a miner where the player stands: it traps them. Keep spots clear of the
+	// player's capsule plus a margin for the miner's own footprint.
+	float CapsuleRadius = 34.f, CapsuleHalfHeight = 88.f;
+	if (const UCapsuleComponent* Capsule = Player->GetCapsuleComponent())
+	{
+		Capsule->GetScaledCapsuleSize(CapsuleRadius, CapsuleHalfHeight);
+	}
+	const double PlayerClearance = CapsuleRadius + PlayerClearanceMargin;
+	const double PlayerClearanceHeight = CapsuleHalfHeight + PlayerClearanceMargin;
+	int32 SkippedAtPlayer = 0;
 
 	TArray<AFGResourceNode*> Nodes;
 	for (TActorIterator<AFGResourceNode> It(World); It; ++It)
@@ -781,6 +792,12 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			if (Existing.ContainsByPredicate([&Spot](const FVector& M) { return FVector::DistSquared2D(M, Spot) < FMath::Square(DeploySpacing * 0.5); }))
 			{
 				continue; // a miner already stands here
+			}
+			if (FVector::DistSquared2D(Spot, From) < FMath::Square(PlayerClearance) && FMath::Abs(Spot.Z - From.Z) < PlayerClearanceHeight)
+			{
+				++SkippedAtPlayer;
+				UE_LOG(LogAutoLootPortableMiners, Verbose, TEXT("Deploy: spot %s skipped, too close to the player"), *Spot.ToCompactString());
+				continue;
 			}
 			if (!IsValid(Dispenser) || Dispenser->IsActorBeingDestroyed() || Player->GetEquipmentInSlot(EEquipmentSlot::ES_ARMS) != Dispenser)
 			{
@@ -852,8 +869,8 @@ void FAutoLootPortableMiners::DeployMiners(AFGCharacterPlayer* Player)
 			}
 		}), 1.0f, false);
 	}
-	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: %d node(s) in range, %d miner(s) placed on %d node(s), %d spot(s) refused%s"),
-		Nodes.Num(), Placed, NodesUsed, Refused, bOutOfMiners ? TEXT(", out of miners") : TEXT(""));
+	UE_LOG(LogAutoLootPortableMiners, Log, TEXT("Deploy hotkey: %d node(s) in range, %d miner(s) placed on %d node(s), %d spot(s) refused, %d skipped at the player%s"),
+		Nodes.Num(), Placed, NodesUsed, Refused, SkippedAtPlayer, bOutOfMiners ? TEXT(", out of miners") : TEXT(""));
 	// Hand ran out while there was still room: refill from the inventory and carry on. Stops by
 	// itself once a round places nothing or the inventory has no miners left.
 	if (bOutOfMiners && Placed > 0 && RefillHand(Player) > 0)

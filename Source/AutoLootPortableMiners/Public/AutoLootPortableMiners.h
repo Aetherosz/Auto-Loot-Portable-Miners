@@ -63,6 +63,8 @@ private:
 	static constexpr double DeployMaxRadius = 1500.0;
 	/** Inside this distance, fully refused rings don't end the search (the center can be crowded). */
 	static constexpr double DeployMinRadius = 400.0;
+	/** Extra clearance (cm) around the player capsule where Deploy never places a miner. */
+	static constexpr double PlayerClearanceMargin = 100.0;
 	static void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
 
 	/** Timer on the server: handles the full miners in range of each player. */
